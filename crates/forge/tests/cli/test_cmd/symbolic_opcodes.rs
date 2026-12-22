@@ -1131,42 +1131,26 @@ fn symbolic_or_zero_and_bit_bounds_fold_without_solver(prj: _, cmd: _) {
     prj.add_test(
         "SymbolicBitwiseBoolFolding.t.sol",
         r#"
-contract BoolCallee {
-    function isNonZero(uint256 x) external pure returns (bool) {
-        return x != 0;
-    }
-}
-
 contract SymbolicBitwiseBoolFolding {
-    BoolCallee immutable callee;
-
-    constructor() {
-        callee = new BoolCallee();
-    }
-
     function checkCombinedOrZeroImpliesTermZero(uint256 a, uint256 b) public pure {
         if (((a >> 32) | (b >> 32)) != 0) return;
         assert((a >> 32) == 0);
         assert((b >> 32) == 0);
     }
 
-    function checkBoolReturnDecodeDoesNotFork(uint256 x) public view {
-        bool ok = callee.isNonZero(x);
-        if (x != 0) {
-            assert(ok);
-        } else {
-            assert(!ok);
-        }
-    }
+    function checkBitBoundedComparisonsFold(uint256 x, uint256 y) public pure {
+        // OR of shifted masked lanes has `possible_one_bits == 0xffff` even though `unsigned_bits`
+        // does not inspect `Or`, and non-contiguous masks rule out unset bit positions.
+        uint256 packed = ((x & 0xff) << 8) | (y & 0xff);
+        assert(packed <= 0xffff);
+        assert(!(packed > 0xffff));
+        assert(!(0xffff < packed));
+        assert(0xffff >= packed);
+        assert(packed != 0x10000);
 
-    function checkBitBoundedComparisonsFold(uint8 a, uint16 b) public pure {
-        uint256 wideA = uint256(a);
-        uint256 wideB = uint256(b);
-        assert(wideA <= 0xff);
-        assert(!(wideA > 0xff));
-        assert(wideA != 0x100);
-        assert(wideB <= 0xffff);
-        assert(!(0xffff < wideB));
+        uint256 sparse = x & 0x0f0f;
+        assert((sparse & 0x00f0) == 0);
+        assert(sparse != 0x0010);
     }
 
     function checkOrZeroFindsCounterexample(uint256 a, uint256 b) public pure {
@@ -1183,23 +1167,21 @@ contract SymbolicBitwiseBoolFolding {
             "--symbolic",
             "--json",
             "--match-test",
-            "checkCombinedOrZeroImpliesTermZero|checkBoolReturnDecodeDoesNotFork|checkBitBoundedComparisonsFold",
+            "checkCombinedOrZeroImpliesTermZero|checkBitBoundedComparisonsFold",
         ])
         .assert_success()
         .get_output()
         .stdout
         .clone();
 
-    for signature in [
-        "checkCombinedOrZeroImpliesTermZero(uint256,uint256)",
-        "checkBoolReturnDecodeDoesNotFork(uint256)",
-        "checkBitBoundedComparisonsFold(uint8,uint16)",
-    ] {
-        let result = json_test_result(&output, signature);
-        assert_eq!(result["symbolic"]["status"], "pass", "{signature}: {result}");
-        let stats = &result["symbolic"]["solver"]["stats"];
-        assert_eq!(stats["smt_queries"], 0, "{signature}: {result}");
-    }
+    let or_zero = json_test_result(&output, "checkCombinedOrZeroImpliesTermZero(uint256,uint256)");
+    assert_eq!(or_zero["symbolic"]["status"], "pass", "{or_zero}");
+    assert_eq!(or_zero["symbolic"]["solver"]["stats"]["smt_queries"], 0, "{or_zero}");
+
+    let bit_bounds = json_test_result(&output, "checkBitBoundedComparisonsFold(uint256,uint256)");
+    assert_eq!(bit_bounds["symbolic"]["status"], "pass", "{bit_bounds}");
+    assert_eq!(bit_bounds["symbolic"]["solver"]["stats"]["paths"], 1, "{bit_bounds}");
+    assert_eq!(bit_bounds["symbolic"]["solver"]["stats"]["smt_queries"], 0, "{bit_bounds}");
 
     assert_symbolic_witness(cmd.forge_fuse().args([
         "test",

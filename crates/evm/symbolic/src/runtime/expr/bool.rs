@@ -208,7 +208,7 @@ impl SymBoolExpr {
                 // `a < 0 => false`.
                 (_, SymExprKind::Const(value)) if value.is_zero() => Self::constant(cx, false),
                 // `const < a => false` when `a <= possible_one_bits(a) <= const`.
-                (SymExprKind::Const(value), _) if right.possible_one_bits(8) <= *value => {
+                (SymExprKind::Const(value), _) if right.possible_one_bits() <= *value => {
                     Self::constant(cx, false)
                 }
                 // `a < a & low_mask => false`.
@@ -225,7 +225,7 @@ impl SymBoolExpr {
                 // `0 > a => false`.
                 (SymExprKind::Const(value), _) if value.is_zero() => Self::constant(cx, false),
                 // `a > const => false` when `a <= possible_one_bits(a) <= const`.
-                (_, SymExprKind::Const(value)) if left.possible_one_bits(8) <= *value => {
+                (_, SymExprKind::Const(value)) if left.possible_one_bits() <= *value => {
                     Self::constant(cx, false)
                 }
                 // `a & low_mask > a => false`.
@@ -242,7 +242,7 @@ impl SymBoolExpr {
                 // `0 <= a => true`.
                 (SymExprKind::Const(value), _) if value.is_zero() => Self::constant(cx, true),
                 // `a <= const => true` when `a <= possible_one_bits(a) <= const`.
-                (_, SymExprKind::Const(value)) if left.possible_one_bits(8) <= *value => {
+                (_, SymExprKind::Const(value)) if left.possible_one_bits() <= *value => {
                     Self::constant(cx, true)
                 }
                 // `a & low_mask <= a => true`.
@@ -259,7 +259,7 @@ impl SymBoolExpr {
                 // `a >= 0 => true`.
                 (_, SymExprKind::Const(value)) if value.is_zero() => Self::constant(cx, true),
                 // `const >= a => true` when `a <= possible_one_bits(a) <= const`.
-                (SymExprKind::Const(value), _) if right.possible_one_bits(8) <= *value => {
+                (SymExprKind::Const(value), _) if right.possible_one_bits() <= *value => {
                     Self::constant(cx, true)
                 }
                 // `a >= a & low_mask => true`.
@@ -341,7 +341,7 @@ impl SymBoolExpr {
         if let Some(condition) = Self::bool_word_eq_const(cx, word, value) {
             return Some(condition);
         }
-        if (word.possible_one_bits(8) & value) != value {
+        if (word.possible_one_bits() & value) != value {
             // `a == const => false` when `const` sets a bit that `a` can never set.
             return Some(Self::constant(cx, false));
         }

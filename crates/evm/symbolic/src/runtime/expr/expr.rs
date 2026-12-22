@@ -487,6 +487,8 @@ impl fmt::Debug for SymExpr {
 pub(in crate::runtime) struct SymExprMemo {
     /// The bytes of the word and a mask of the ones that are known.
     known_bytes: OnceLock<([u8; 32], u32)>,
+    /// The result of [`SymExpr::possible_one_bits`].
+    possible_one_bits: OnceLock<U256>,
     /// The result of [`SymExpr::unsigned_bits`].
     unsigned_bits: OnceLock<u16>,
 }
@@ -1335,7 +1337,7 @@ impl SymExpr {
             return expr;
         }
 
-        if (expr.possible_one_bits(8) & mask).is_zero() {
+        if (expr.possible_one_bits() & mask).is_zero() {
             // `a & mask => 0` when no bit of `a` under `mask` can be set.
             return Self::zero(cx);
         }
@@ -2006,38 +2008,72 @@ impl SymExpr {
         bytes
     }
 
-    /// A superset of the bits of this word that can be one, looking `depth` operators deep.
-    pub(crate) fn possible_one_bits(&self, depth: usize) -> U256 {
+    /// A superset of the bits of this word that can be one, memoized per expression node.
+    pub(crate) fn possible_one_bits(&self) -> U256 {
+        if let Some(&mask) = self.kind.memo().possible_one_bits.get() {
+            return mask;
+        }
         if let Some(value) = self.as_const() {
+            let _ = self.kind.memo().possible_one_bits.set(value);
             return value;
         }
-        if depth == 0 {
-            return U256::MAX;
-        }
-        match self.kind() {
-            SymExprKind::BinOp(SymBinOp::And, left, right) => {
-                left.possible_one_bits(depth - 1) & right.possible_one_bits(depth - 1)
+        let mut masks = HashMap::<Self, U256>::default();
+        let mut pending = vec![(self.clone(), false)];
+        while let Some((expr, children_visited)) = pending.pop() {
+            if masks.contains_key(&expr) {
+                continue;
             }
-            SymExprKind::BinOp(SymBinOp::Or | SymBinOp::Xor, left, right)
-            | SymExprKind::Ite(_, left, right) => {
-                left.possible_one_bits(depth - 1) | right.possible_one_bits(depth - 1)
+            if let Some(&mask) = expr.kind.memo().possible_one_bits.get() {
+                masks.insert(expr, mask);
+                continue;
             }
-            SymExprKind::BinOp(SymBinOp::Shl, inner, shift) => match shift.as_const() {
-                Some(shift) if shift < U256::from(256) => {
-                    inner.possible_one_bits(depth - 1) << usize::try_from(shift).expect("small")
+            if !children_visited {
+                pending.push((expr.clone(), true));
+                match expr.kind() {
+                    SymExprKind::BinOp(
+                        SymBinOp::And | SymBinOp::Or | SymBinOp::Xor,
+                        left,
+                        right,
+                    )
+                    | SymExprKind::Ite(_, left, right) => {
+                        pending.push((right.clone(), false));
+                        pending.push((left.clone(), false));
+                    }
+                    SymExprKind::BinOp(SymBinOp::Shl | SymBinOp::Shr, inner, shift)
+                        if shift.as_const().is_some_and(|shift| shift < U256::from(256)) =>
+                    {
+                        pending.push((inner.clone(), false));
+                    }
+                    _ => {}
                 }
-                Some(_) => U256::ZERO,
-                None => U256::MAX,
-            },
-            SymExprKind::BinOp(SymBinOp::Shr, inner, shift) => match shift.as_const() {
-                Some(shift) if shift < U256::from(256) => {
-                    inner.possible_one_bits(depth - 1) >> usize::try_from(shift).expect("small")
-                }
-                Some(_) => U256::ZERO,
-                None => U256::MAX,
-            },
-            _ => U256::MAX,
+                continue;
+            }
+
+            let mask = match expr.kind() {
+                SymExprKind::Const(value) => *value,
+                SymExprKind::BinOp(SymBinOp::And, left, right) => masks[left] & masks[right],
+                SymExprKind::BinOp(SymBinOp::Or | SymBinOp::Xor, left, right)
+                | SymExprKind::Ite(_, left, right) => masks[left] | masks[right],
+                SymExprKind::BinOp(SymBinOp::Shl, inner, shift) => match shift.as_const() {
+                    Some(shift) if shift < U256::from(256) => {
+                        masks[inner] << usize::try_from(shift).expect("small")
+                    }
+                    Some(_) => U256::ZERO,
+                    None => U256::MAX,
+                },
+                SymExprKind::BinOp(SymBinOp::Shr, inner, shift) => match shift.as_const() {
+                    Some(shift) if shift < U256::from(256) => {
+                        masks[inner] >> usize::try_from(shift).expect("small")
+                    }
+                    Some(_) => U256::ZERO,
+                    None => U256::MAX,
+                },
+                _ => U256::MAX,
+            };
+            let _ = expr.kind.memo().possible_one_bits.set(mask);
+            masks.insert(expr, mask);
         }
+        masks[self]
     }
 
     pub(crate) fn unsigned_bits(&self) -> usize {
